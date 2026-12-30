@@ -5,19 +5,24 @@
 \alias{DummyData}
 \title{Dummy dataset}
 \format{
-A data frame with 3 rows and 2 variables:
+A named list of 5 data frames, one per Perlin-noise frequency.
+Each data frame contains:
 \describe{
-\item{id}{Integer id}
-\item{value}{A character value}
+\item{Cell_ID}{Integer cell identifier.}
+\item{X}{X coordinate.}
+\item{Y}{Y coordinate.}
+\item{CT}{Binary annotation used in Synora examples.}
+\item{Distance2TrueContour}{Unsigned distance to the ground-truth contour
+used in synthetic benchmarking.}
 }
 }
 \source{
-Generated for examples/tests.
+Generated for Synora benchmarking examples and tests.
 }
 \usage{
 DummyData
 }
 \description{
-A small example dataset shipped with the package.
+A Perlin-noise benchmark dataset shipped with the package.
 }
 \keyword{datasets}

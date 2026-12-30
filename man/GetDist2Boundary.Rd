@@ -6,29 +6,49 @@
 \usage{
 GetDist2Boundary(
   INPUT,
-  X_POSITION,
-  Y_POSITION,
-  ANNO_COLUMN = "SynoraAnnotation",
-  CELL_ID_COLUMN,
+  X_POSITION = NULL,
+  Y_POSITION = NULL,
+  COMPARTMENT_COLUMN = NULL,
+  CELL_ID_COLUMN = NULL,
   CELL_ID_PREFIX,
   SAMPLE_COLUMN = NULL,
   ANNO_OF_BOUNDARY = "Boundary",
   K = 5,
-  DIRECTION = list(negative = "Outside", positive = "Nest")
+  RETURN_BOUNDARY_KNN_IDS = FALSE,
+  DIRECTION = list(negative = "Outside", positive = "Nest"),
+  ANNO_COLUMN = NULL,
+  CHUNK = FALSE,
+  INPUT_FILE = "CellFile",
+  OUTPUT_FILE = NULL,
+  OUT_DIR = NULL,
+  NAME_FUN = NULL,
+  FORMAT = "rds",
+  INPUT_FORMAT = NULL,
+  SAMPLE_ID_COLUMN = NULL,
+  CHUNK_ID = NULL,
+  N_CHUNKS = NULL,
+  N_JOBS = NULL,
+  PLAN = FALSE,
+  OVERWRITE = FALSE,
+  DISPATCH = c("sequential", "jobs")
 )
 }
 \arguments{
 \item{INPUT}{A data frame or a named/unnamed list of data frames.}
 
-\item{X_POSITION}{Name of the X coordinate column.}
+\item{X_POSITION}{Name of the X coordinate column. When omitted, reuse the
+value recorded by \code{GetBoundary()}, or fall back to \code{"X"}.}
 
-\item{Y_POSITION}{Name of the Y coordinate column.}
+\item{Y_POSITION}{Name of the Y coordinate column. When omitted, reuse the
+value recorded by \code{GetBoundary()}, or fall back to \code{"Y"}.}
 
-\item{ANNO_COLUMN}{Name of the annotation column containing boundary labels.
-Default \code{"SynoraAnnotation"}.}
+\item{COMPARTMENT_COLUMN}{Name of the Synora compartment column containing
+boundary labels. When omitted, reuse the value recorded by
+\code{GetBoundary()}, or fall back to \code{"SynoraAnnotation"}.}
 
-\item{CELL_ID_COLUMN}{(optional) Cell ID column name. Row indices are used
-if omitted.}
+\item{CELL_ID_COLUMN}{(optional) Cell ID column name. When omitted, reuse
+the value recorded by \code{GetBoundary()}, then \code{"Cell_ID"} when
+present, or use row indices if no usable column is available.}
 
 \item{CELL_ID_PREFIX}{(optional) Prefix for auto-generated cell IDs.}
 
@@ -46,18 +66,75 @@ present, both are used automatically.
 \item If an explicit vector is supplied and only some values are absent
 in a given sample (common in multi-sample runs), the missing values
 are dropped with a warning and processing continues.
-\item If \emph{all} supplied values are absent, the function stops with
-an error.
+\item If \emph{all} supplied values are absent, the function returns
+\code{NA} distances with a warning so batch processing can continue.
 }}
 
 \item{K}{Number of nearest boundary neighbors whose distances are averaged.
 Default \code{5}.}
+
+\item{RETURN_BOUNDARY_KNN_IDS}{Logical; append \code{Boundary_kNN_IDs}, a
+list-column containing the IDs of each non-boundary cell's nearest
+boundary neighbours. Default \code{FALSE} to avoid a large list-column
+when only distances are required.}
 
 \item{DIRECTION}{Named list with elements \code{negative} and
 \code{positive} specifying which annotation values receive negative /
 positive signed distances respectively. Set to \code{NULL} to return
 unsigned distances for all cells. Default
 \code{list(negative = "Outside", positive = "Nest")}.}
+
+\item{ANNO_COLUMN}{Deprecated alias for \code{COMPARTMENT_COLUMN}.}
+
+\item{CHUNK}{Logical; when \code{TRUE}, \code{INPUT} is a per-slide file
+manifest and the module runs in chunk mode: each row is read, processed
+and written to a per-slide file, with contiguous \code{N_JOBS}/
+\code{CHUNK_ID} chunking, \code{PLAN = TRUE} to inspect the job
+assignment first, and \code{DISPATCH = "jobs"} to run every chunk in a
+background R process and wait for all of them. Default \code{FALSE}
+(in-memory mode).}
+
+\item{INPUT_FILE}{Manifest column with the per-slide input file path
+(chunk mode only). Default \code{"CellFile"}.}
+
+\item{OUTPUT_FILE}{Optional manifest column with the output file path
+(chunk mode only); provide either this or \code{OUT_DIR}.}
+
+\item{OUT_DIR}{Optional directory for generated output files
+\code{dist2boundary_<sample_id>.<ext>} (chunk mode only).}
+
+\item{NAME_FUN}{Optional function of the sample id returning the output
+base file name (chunk mode only).}
+
+\item{FORMAT}{Output format: \code{"rds"} (default), \code{"qs"},
+\code{"qs2"}, or a custom \code{list(read=, write=, ext=)} (chunk mode
+only).}
+
+\item{INPUT_FORMAT}{Input format; defaults to \code{FORMAT} (chunk mode
+only).}
+
+\item{SAMPLE_ID_COLUMN}{Manifest column used as slide id for generated
+file names (chunk mode only).}
+
+\item{CHUNK_ID}{Optional positive integer selecting one contiguous chunk
+(1-based).}
+
+\item{N_CHUNKS}{Optional positive integer; total number of chunks
+(equivalent to \code{N_JOBS}).}
+
+\item{N_JOBS}{Optional positive integer; the number of parallel jobs the
+manifest is split into (contiguous chunks).}
+
+\item{PLAN}{Logical; when \code{TRUE}, return the manifest with a
+\code{Job_ID} column and print the job plan without running anything
+(chunk mode only).}
+
+\item{OVERWRITE}{Logical; recompute rows even when outputs exist (chunk
+mode only). Default \code{FALSE}.}
+
+\item{DISPATCH}{Execution mode: \code{"sequential"} (default) or
+\code{"jobs"} (one background R process per chunk, waits for all of
+them; requires \code{N_JOBS}) (chunk mode only).}
 }
 \value{
 All original INPUT columns are preserved. \code{GetDist2Boundary} appends:
@@ -66,15 +143,20 @@ All original INPUT columns are preserved. \code{GetDist2Boundary} appends:
 cells. Signed if \code{DIRECTION} is set. Boundary cells receive
 \code{0}. Cells whose annotation is not covered by \code{DIRECTION}
 (e.g. Noise) receive \code{NA}. Cells with \code{NA} in
-\code{ANNO_COLUMN} receive \code{NA}.}
-\item{Boundary_kNN_IDs}{List-column of length K containing the cell IDs
-of the nearest boundary neighbors. \code{NULL} for boundary cells and
-cells excluded from analysis.}
+\code{COMPARTMENT_COLUMN} receive \code{NA}.}
+\item{Boundary_kNN_IDs}{When \code{RETURN_BOUNDARY_KNN_IDS = TRUE}, a
+list-column containing the cell IDs of the nearest boundary neighbours.
+It is \code{NULL} for boundary cells and cells excluded from analysis.}
 }
+The output carries a \code{SynoraParameters} attribute with the boundary
+labels, distance column, \code{DIRECTION}, and \code{K} used. Downstream
+modules use this attribute to verify signed-distance conventions.
 }
 \description{
-Calculate the distance of each cell to the nearest boundary
-cell(s), with optional signed directionality.
+Calculate the distance of each cell to the nearest detected
+boundary cell(s), with optional signed directionality. In Synora, these
+distances define an interface-anchored coordinate relative to the
+cell-level boundary proxy returned by \code{GetBoundary()}.
 
 Supports three input modes (mirroring \code{GetBoundary}):
 \enumerate{
@@ -96,7 +178,7 @@ anno_list <- GetBoundary(
   CELL_ID_COLUMN       = "Cell_ID",
   X_POSITION           = "X",
   Y_POSITION           = "Y",
-  ANNO_COLUMN          = "CT",
+  INPUT_COLUMN         = "CT",
   RADIUS               = 20,
   NEST_SPECIFICITY     = 0.25,
   BOUNDARY_SPECIFICITY = 0.05
@@ -104,34 +186,27 @@ anno_list <- GetBoundary(
 
 # --- List mode (mirrors GetBoundary list output) ---------
 dist_list <- GetDist2Boundary(
-  INPUT          = anno_list,
-  X_POSITION     = "X",
-  Y_POSITION     = "Y",
-  CELL_ID_COLUMN = "Cell_ID",
-  K              = 5
+  INPUT = anno_list,
+  K = 5
 )
-# Each element gains Distance2Boundary and Boundary_kNN_IDs
+# Each element gains Distance2Boundary.
 summary(dist_list[["Sample1"]]$Distance2Boundary)
 
 # --- Single data frame, signed distances -----------------
 dist_single <- GetDist2Boundary(
-  INPUT          = anno_list[[1]],
-  X_POSITION     = "X",
-  Y_POSITION     = "Y",
-  CELL_ID_COLUMN = "Cell_ID",
-  K              = 5,
+  INPUT = anno_list[[1]],
+  K = 5,
+  RETURN_BOUNDARY_KNN_IDS = TRUE,
   DIRECTION      = list(negative = "Outside", positive = "Nest")
 )
+head(dist_single$Boundary_kNN_IDs)
 hist(dist_single$Distance2Boundary,
      main = "Signed Distance to Boundary", xlab = "Distance")
 
 # --- Unsigned distances for all cells --------------------
 dist_unsigned <- GetDist2Boundary(
-  INPUT          = anno_list[[1]],
-  X_POSITION     = "X",
-  Y_POSITION     = "Y",
-  CELL_ID_COLUMN = "Cell_ID",
-  K              = 3,
+  INPUT = anno_list[[1]],
+  K = 3,
   DIRECTION      = NULL          # no sign applied
 )
 
@@ -141,19 +216,15 @@ anno_strat <- GetBoundary(
   CELL_ID_COLUMN       = "Cell_ID",
   X_POSITION           = "X",
   Y_POSITION           = "Y",
-  ANNO_COLUMN          = "CT",
+  INPUT_COLUMN         = "CT",
   RADIUS               = 20,
   STRATIFY_BOUNDARY    = TRUE,
   NEST_SPECIFICITY     = 0.25,
   BOUNDARY_SPECIFICITY = 0.05
 )
 dist_strat <- GetDist2Boundary(
-  INPUT              = anno_strat,
-  X_POSITION         = "X",
-  Y_POSITION         = "Y",
-  CELL_ID_COLUMN     = "Cell_ID",
-  ANNO_OF_BOUNDARY   = c("Boundary_Inner", "Boundary_Outer"),
-  K                  = 5
+  INPUT = anno_strat,
+  K = 5
 )
 table(dist_strat$SynoraAnnotation, is.na(dist_strat$Distance2Boundary))
 

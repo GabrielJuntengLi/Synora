@@ -1,7 +1,9 @@
 # GetBoundary ----
 #' @title GetBoundary
 #' @description Detect and annotate boundary cells in spatial omics data.
-#'   Supports three input modes:
+#'   In Synora, these boundary labels are the cell-level proxy used to represent
+#'   a broader tissue architecture interface in downstream analyses. Supports
+#'   three input modes:
 #'   \enumerate{
 #'     \item A \strong{list of data frames} — processed per element, returns a
 #'       named list of data frames.
@@ -14,8 +16,9 @@
 #' @param INPUT A data frame or a named/unnamed list of data frames.
 #' @param X_POSITION Name of X coordinate column.
 #' @param Y_POSITION Name of Y coordinate column.
-#' @param ANNO_COLUMN Name of annotation column. 1 = cell of interest (e.g.
+#' @param INPUT_COLUMN Name of numeric input column. 1 = cell of interest (e.g.
 #'   tumor), 0 = other. May be binary or continuous.
+#' @param ANNO_COLUMN Deprecated alias for \code{INPUT_COLUMN}.
 #' @param CELL_ID_COLUMN (optional) Cell ID column name. Row indices used if
 #'   omitted. Default NULL.
 #' @param CELL_ID_PREFIX (optional) Prefix for auto-generated cell IDs.
@@ -29,6 +32,9 @@
 #'   thresholding). Default \code{0.5}.
 #' @param NEIGHBOR_METHOD Neighborhood method: \code{"radius"},
 #'   \code{"knn"}, or \code{"hybrid"}. Default \code{"radius"}.
+#'   The resolved radius recorded in output provenance is \code{RADIUS} for
+#'   \code{"radius"} and \code{"hybrid"}; for \code{"knn"}, it is the
+#'   75th percentile of each cell's \code{KNN_K}-th-neighbour distance.
 #' @param RADIUS Neighborhood radius (required for \code{"radius"} /
 #'   \code{"hybrid"}).
 #' @param KNN_K Number of nearest neighbors (required for \code{"knn"} /
@@ -38,10 +44,49 @@
 #' @param NEST_SPECIFICITY Nest membership threshold (0-1). Default \code{0.25}.
 #' @param BOUNDARY_SPECIFICITY Boundary score threshold (0-1). Default
 #'   \code{0.05}.
-#' @param STRATIFY_BOUNDARY Logical; sub-classify Boundary cells into
-#'   \code{Boundary_Inner} (nest-facing) and \code{Boundary_Outer}
-#'   (stroma-facing). Default \code{TRUE}.
+#' @param STRATIFY_BOUNDARY Logical; populate \code{SynoraBoundaryAnnotation}
+#'   with \code{Boundary_Inner} (nest-facing) and \code{Boundary_Outer}
+#'   (outside-facing). \code{SynoraAnnotation} remains the fixed coarse
+#'   vocabulary \code{Boundary}, \code{Nest}, \code{Outside}, \code{Noise}.
+#'   Default \code{TRUE}.
 #' @param VERBOSE Logical; print progress messages. Default \code{FALSE}.
+#'
+#' @param CHUNK Logical; when \code{TRUE}, \code{INPUT} is a per-slide file
+#'   manifest and the module runs in chunk mode: each row is read, processed
+#'   and written to a per-slide file, with contiguous \code{N_JOBS}/
+#'   \code{CHUNK_ID} chunking, \code{PLAN = TRUE} to inspect the job
+#'   assignment first, and \code{DISPATCH = "jobs"} to run every chunk in a
+#'   background R process and wait for all of them. Default \code{FALSE}
+#'   (in-memory mode).
+#' @param INPUT_FILE Manifest column with the per-slide input file path
+#'   (chunk mode only). Default \code{"CellFile"}.
+#' @param OUTPUT_FILE Optional manifest column with the output file path
+#'   (chunk mode only); provide either this or \code{OUT_DIR}.
+#' @param OUT_DIR Optional directory for generated output files
+#'   \code{boundary_<sample_id>.<ext>} (chunk mode only).
+#' @param NAME_FUN Optional function of the sample id returning the output
+#'   base file name (chunk mode only).
+#' @param FORMAT Output format: \code{"rds"} (default), \code{"qs"},
+#'   \code{"qs2"}, or a custom \code{list(read=, write=, ext=)} (chunk mode
+#'   only).
+#' @param INPUT_FORMAT Input format; defaults to \code{FORMAT} (chunk mode
+#'   only).
+#' @param SAMPLE_ID_COLUMN Manifest column used as slide id for generated
+#'   file names (chunk mode only).
+#' @param CHUNK_ID Optional positive integer selecting one contiguous chunk
+#'   (1-based).
+#' @param N_CHUNKS Optional positive integer; total number of chunks
+#'   (equivalent to \code{N_JOBS}).
+#' @param N_JOBS Optional positive integer; the number of parallel jobs the
+#'   manifest is split into (contiguous chunks).
+#' @param PLAN Logical; when \code{TRUE}, return the manifest with a
+#'   \code{Job_ID} column and print the job plan without running anything
+#'   (chunk mode only).
+#' @param OVERWRITE Logical; recompute rows even when outputs exist (chunk
+#'   mode only). Default \code{FALSE}.
+#' @param DISPATCH Execution mode: \code{"sequential"} (default) or
+#'   \code{"jobs"} (one background R process per chunk, waits for all of
+#'   them; requires \code{N_JOBS}) (chunk mode only).
 #'
 #' @return
 #' \describe{
@@ -57,9 +102,17 @@
 #'   \item{Mixedness}{Local heterogeneity score.}
 #'   \item{Orientedness}{Synora directional asymmetry metric.}
 #'   \item{BoundaryScore}{Mixedness x Orientedness.}
-#'   \item{SynoraAnnotation}{Factor annotation (see \code{STRATIFY_BOUNDARY}).
-#'     Cells with missing \code{ANNO_COLUMN} values receive \code{NA}.}
+#'   \item{SynoraAnnotation}{Fixed factor annotation: \code{Boundary},
+#'     \code{Nest}, \code{Outside}, or \code{Noise}. Cells with missing
+#'     \code{INPUT_COLUMN} values receive \code{NA}.}
+#'   \item{SynoraBoundaryAnnotation}{Boundary-only stratification column.
+#'     Contains \code{Boundary_Inner} or \code{Boundary_Outer} when
+#'     \code{STRATIFY_BOUNDARY = TRUE}; non-boundary cells are \code{NA}.}
 #' }
+#' Output data frames carry a \code{SynoraParameters} attribute recording the
+#' fixed compartment vocabulary, input label column, and resolved
+#' stratification settings. The resolved neighbourhood radius is also retained
+#' for downstream calculations that use the same spatial scale.
 #' 
 #' @examples
 #' library(Synora)
@@ -71,7 +124,7 @@
 #'   CELL_ID_COLUMN       = "Cell_ID",
 #'   X_POSITION           = "X",
 #'   Y_POSITION           = "Y",
-#'   ANNO_COLUMN          = "CT",
+#'   INPUT_COLUMN         = "CT",
 #'   RADIUS               = 20,
 #'   NEST_SPECIFICITY     = 0.25,
 #'   BOUNDARY_SPECIFICITY = 0.05
@@ -84,7 +137,7 @@
 #'   CELL_ID_COLUMN       = "Cell_ID",
 #'   X_POSITION           = "X",
 #'   Y_POSITION           = "Y",
-#'   ANNO_COLUMN          = "CT",
+#'   INPUT_COLUMN         = "CT",
 #'   RADIUS               = 20,
 #'   NEST_SPECIFICITY     = 0.25,
 #'   BOUNDARY_SPECIFICITY = 0.05
@@ -103,7 +156,7 @@
 #'   CELL_ID_COLUMN       = "Cell_ID",
 #'   X_POSITION           = "X",
 #'   Y_POSITION           = "Y",
-#'   ANNO_COLUMN          = "CT",
+#'   INPUT_COLUMN         = "CT",
 #'   RADIUS               = 20,
 #'   NEST_SPECIFICITY     = 0.25,
 #'   BOUNDARY_SPECIFICITY = 0.05
@@ -117,7 +170,7 @@
 #'   CELL_ID_COLUMN       = "Cell_ID",
 #'   X_POSITION           = "X",
 #'   Y_POSITION           = "Y",
-#'   ANNO_COLUMN          = "CT",
+#'   INPUT_COLUMN         = "CT",
 #'   NEIGHBOR_METHOD      = "knn",
 #'   KNN_K                = 10,
 #'   ANNO_RANGE           = "auto",
@@ -132,7 +185,7 @@
 #' @export
 #' @importFrom magrittr `%>%`
 GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
-                        ANNO_COLUMN, CELL_ID_COLUMN, CELL_ID_PREFIX,
+                        INPUT_COLUMN = NULL, CELL_ID_COLUMN, CELL_ID_PREFIX,
                         SAMPLE_COLUMN        = NULL,
                         ANNO_RANGE           = c(0, 1),
                         ANNO_MIDPOINT        = 0.5,
@@ -143,12 +196,36 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
                         NEST_SPECIFICITY     = 0.25,
                         BOUNDARY_SPECIFICITY = 0.05,
                         STRATIFY_BOUNDARY    = TRUE,
-                        VERBOSE              = FALSE) {
+                        VERBOSE              = FALSE,
+                        ANNO_COLUMN          = NULL,
+                        CHUNK                = FALSE,
+                        INPUT_FILE           = "CellFile",
+                        OUTPUT_FILE          = NULL,
+                        OUT_DIR              = NULL,
+                        NAME_FUN             = NULL,
+                        FORMAT               = "rds",
+                        INPUT_FORMAT         = NULL,
+                        SAMPLE_ID_COLUMN     = NULL,
+                        CHUNK_ID             = NULL,
+                        N_CHUNKS             = NULL,
+                        N_JOBS               = NULL,
+                        PLAN                 = FALSE,
+                        OVERWRITE            = FALSE,
+                        DISPATCH             = c("sequential", "jobs")) {
+  if (!is.null(ANNO_COLUMN)) {
+    if (!is.null(INPUT_COLUMN) && !identical(INPUT_COLUMN, ANNO_COLUMN))
+      stop("Specify only one of INPUT_COLUMN and deprecated ANNO_COLUMN.")
+    warning("ANNO_COLUMN is deprecated in GetBoundary(); use INPUT_COLUMN.",
+            call. = FALSE)
+    INPUT_COLUMN <- ANNO_COLUMN
+  }
+  if (is.null(INPUT_COLUMN))
+    stop("INPUT_COLUMN must be provided.")
   
   FORWARDED_ARGS <- list(
     X_POSITION           = X_POSITION,
     Y_POSITION           = Y_POSITION,
-    ANNO_COLUMN          = ANNO_COLUMN,
+    ANNO_COLUMN          = INPUT_COLUMN,
     ANNO_RANGE           = ANNO_RANGE,
     ANNO_MIDPOINT        = ANNO_MIDPOINT,
     NEIGHBOR_METHOD      = match.arg(NEIGHBOR_METHOD),
@@ -163,6 +240,21 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
   if (!missing(CELL_ID_PREFIX)) FORWARDED_ARGS$CELL_ID_PREFIX <- CELL_ID_PREFIX
   if (!missing(RADIUS))         FORWARDED_ARGS$RADIUS         <- RADIUS
   if (!missing(KNN_K))          FORWARDED_ARGS$KNN_K          <- KNN_K
+
+  if (CHUNK) {
+    return(.chunkModule(
+      manifest = INPUT,
+      FUN = function(data, ...) {
+        do.call(.GetBoundary_Single, c(list(INPUT = data), list(...)))
+      },
+      chunk_args = FORWARDED_ARGS,
+      INPUT_FILE = INPUT_FILE, OUTPUT_FILE = OUTPUT_FILE, OUT_DIR = OUT_DIR,
+      NAME_FUN = NAME_FUN, FORMAT = FORMAT, INPUT_FORMAT = INPUT_FORMAT,
+      SAMPLE_ID_COLUMN = SAMPLE_ID_COLUMN, CHUNK_ID = CHUNK_ID,
+      N_CHUNKS = N_CHUNKS, N_JOBS = N_JOBS, PLAN = PLAN, OVERWRITE = OVERWRITE,
+      DISPATCH = DISPATCH, LABEL = "GetBoundary", prefix = "boundary"
+    ))
+  }
   
   if (is.list(INPUT) && !is.data.frame(INPUT)) {
     # Mode 1: List of data frames ----
@@ -185,7 +277,7 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
               paste(blank_idx, collapse = ", "))
     }
     
-    message("[Synora] Mode: List of data frames — ",
+    message("[Synora] Mode: List of data frames - ",
             length(INPUT), " sample(s) detected.")
     
     RESULT_LIST <- purrr::imap(
@@ -220,7 +312,7 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
                 "'). Processing as a single sample.")
       
       message("[Synora] Mode: Data frame with SAMPLE_COLUMN '", SAMPLE_COLUMN,
-              "' — ", n_samples, " sample(s) detected.")
+              "' - ", n_samples, " sample(s) detected.")
       
       RESULT_DF <- INPUT %>%
         base::split(.[[SAMPLE_COLUMN]]) %>%
@@ -498,9 +590,11 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
       BoundaryScore = ifelse(is.na(BoundaryScore), 0, BoundaryScore)
     )
   
-  if (STRATIFY_BOUNDARY) {
-    RESULT_CLEAN <- .StratifyBoundary(RESULT = RESULT_CLEAN, NN = NN)
-  }
+  RESULT_CLEAN <- .AddBoundaryAnnotation(
+    RESULT = RESULT_CLEAN,
+    NN = NN,
+    STRATIFY_BOUNDARY = STRATIFY_BOUNDARY
+  )
   
   if (n_na > 0) {
     final_levels <- levels(RESULT_CLEAN$SynoraAnnotation)
@@ -510,7 +604,8 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
           dplyr::select(dplyr::all_of(c(JOIN_KEY,
                                         "Nb_Count", "Anno_Midpoint",
                                         "Mixedness", "Orientedness",
-                                        "BoundaryScore", "SynoraAnnotation"))),
+                                        "BoundaryScore", "SynoraAnnotation",
+                                        "SynoraBoundaryAnnotation"))),
         by = JOIN_KEY
       ) %>%
       dplyr::mutate(
@@ -520,7 +615,23 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
     RESULT_FINAL <- RESULT_CLEAN
   }
   
-  return(RESULT_FINAL)
+  attr(RESULT_FINAL, "SynoraParameters") <- list(
+    Module = "GetBoundary",
+    CellIDColumn = CELL_ID_COLUMN,
+    XPosition = X_POSITION,
+    YPosition = Y_POSITION,
+    AnnotationColumn = "SynoraAnnotation",
+    BoundaryAnnotationColumn = "SynoraBoundaryAnnotation",
+    Compartments = c("Boundary", "Nest", "Outside", "Noise"),
+    StratifyBoundary = STRATIFY_BOUNDARY,
+    InputColumn = ANNO_COLUMN,
+    AnnotationRange = ANNO_RANGE,
+    AnnotationMidpoint = ANNO_MIDPOINT,
+    NeighborMethod = NEIGHBOR_METHOD,
+    NeighborRadius = unname(NN$radius),
+    NeighborK = if (is.null(KNN_K)) NA_integer_ else as.integer(KNN_K)
+  )
+  RESULT_FINAL
 }
 
 
@@ -577,8 +688,8 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
   } else if (NEIGHBOR_METHOD == "hybrid") {
     nn         <- dbscan::kNN(COORDS, k = KNN_K, sort = FALSE)
     valid_mask <- nn$dist <= RADIUS
-    id   <- lapply(seq_len(nrow(nn$id)),   \(i) nn$id[i,   valid_mask[i, ]])
-    dist <- lapply(seq_len(nrow(nn$dist)), \(i) nn$dist[i, valid_mask[i, ]])
+    id   <- lapply(seq_len(nrow(nn$id)),   function(i) nn$id[i,   valid_mask[i, ]])
+    dist <- lapply(seq_len(nrow(nn$dist)), function(i) nn$dist[i, valid_mask[i, ]])
     radius <- RADIUS
   }
   list(id = id, dist = dist, radius = radius)
@@ -642,25 +753,24 @@ GetBoundary <- function(INPUT, X_POSITION, Y_POSITION,
     )
 }
 
-.StratifyBoundary <- function(RESULT, NN) {
+.AddBoundaryAnnotation <- function(RESULT, NN, STRATIFY_BOUNDARY) {
   anno_vec     <- as.character(RESULT$SynoraAnnotation)
   boundary_idx <- which(anno_vec == "Boundary")
-  new_levels   <- c("Boundary_Inner", "Boundary_Outer", "Nest", "Outside", "Noise")
+  boundary_annotation <- ifelse(anno_vec == "Boundary", "Boundary", NA_character_)
+  boundary_levels <- c("Boundary", "Boundary_Inner", "Boundary_Outer")
   
-  if (length(boundary_idx) == 0) {
-    return(RESULT %>%
-             dplyr::mutate(SynoraAnnotation = factor(anno_vec, levels = new_levels)))
+  if (STRATIFY_BOUNDARY && length(boundary_idx) > 0) {
+    boundary_annotation[boundary_idx] <- vapply(boundary_idx, function(i) {
+      nb_anno   <- anno_vec[NN$id[[i]]]
+      n_nest    <- sum(nb_anno == "Nest",    na.rm = TRUE)
+      n_outside <- sum(nb_anno == "Outside", na.rm = TRUE)
+      if (n_nest >= n_outside) "Boundary_Inner" else "Boundary_Outer"
+    }, character(1))
   }
   
-  new_labels <- vapply(boundary_idx, function(i) {
-    nb_anno   <- anno_vec[NN$id[[i]]]
-    n_nest    <- sum(nb_anno == "Nest",    na.rm = TRUE)
-    n_outside <- sum(nb_anno == "Outside", na.rm = TRUE)
-    if (n_nest >= n_outside) "Boundary_Inner" else "Boundary_Outer"
-  }, character(1))
-  
-  anno_vec[boundary_idx] <- new_labels
   RESULT %>%
-    dplyr::mutate(SynoraAnnotation = factor(anno_vec, levels = new_levels))
+    dplyr::mutate(
+      SynoraAnnotation = factor(anno_vec, levels = c("Boundary", "Nest", "Outside", "Noise")),
+      SynoraBoundaryAnnotation = factor(boundary_annotation, levels = boundary_levels)
+    )
 }
-

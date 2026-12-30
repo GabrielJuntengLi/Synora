@@ -8,7 +8,7 @@ GetBoundary(
   INPUT,
   X_POSITION,
   Y_POSITION,
-  ANNO_COLUMN,
+  INPUT_COLUMN = NULL,
   CELL_ID_COLUMN,
   CELL_ID_PREFIX,
   SAMPLE_COLUMN = NULL,
@@ -22,7 +22,22 @@ GetBoundary(
   NEST_SPECIFICITY = 0.25,
   BOUNDARY_SPECIFICITY = 0.05,
   STRATIFY_BOUNDARY = TRUE,
-  VERBOSE = FALSE
+  VERBOSE = FALSE,
+  ANNO_COLUMN = NULL,
+  CHUNK = FALSE,
+  INPUT_FILE = "CellFile",
+  OUTPUT_FILE = NULL,
+  OUT_DIR = NULL,
+  NAME_FUN = NULL,
+  FORMAT = "rds",
+  INPUT_FORMAT = NULL,
+  SAMPLE_ID_COLUMN = NULL,
+  CHUNK_ID = NULL,
+  N_CHUNKS = NULL,
+  N_JOBS = NULL,
+  PLAN = FALSE,
+  OVERWRITE = FALSE,
+  DISPATCH = c("sequential", "jobs")
 )
 }
 \arguments{
@@ -32,7 +47,7 @@ GetBoundary(
 
 \item{Y_POSITION}{Name of Y coordinate column.}
 
-\item{ANNO_COLUMN}{Name of annotation column. 1 = cell of interest (e.g.
+\item{INPUT_COLUMN}{Name of numeric input column. 1 = cell of interest (e.g.
 tumor), 0 = other. May be binary or continuous.}
 
 \item{CELL_ID_COLUMN}{(optional) Cell ID column name. Row indices used if
@@ -52,7 +67,10 @@ and each sample is processed independently. Default NULL.}
 thresholding). Default \code{0.5}.}
 
 \item{NEIGHBOR_METHOD}{Neighborhood method: \code{"radius"},
-\code{"knn"}, or \code{"hybrid"}. Default \code{"radius"}.}
+\code{"knn"}, or \code{"hybrid"}. Default \code{"radius"}.
+The resolved radius recorded in output provenance is \code{RADIUS} for
+\code{"radius"} and \code{"hybrid"}; for \code{"knn"}, it is the
+75th percentile of each cell's \code{KNN_K}-th-neighbour distance.}
 
 \item{RADIUS}{Neighborhood radius (required for \code{"radius"} /
 \code{"hybrid"}).}
@@ -69,11 +87,65 @@ thresholding). Default \code{0.5}.}
 \item{BOUNDARY_SPECIFICITY}{Boundary score threshold (0-1). Default
 \code{0.05}.}
 
-\item{STRATIFY_BOUNDARY}{Logical; sub-classify Boundary cells into
-\code{Boundary_Inner} (nest-facing) and \code{Boundary_Outer}
-(stroma-facing). Default \code{TRUE}.}
+\item{STRATIFY_BOUNDARY}{Logical; populate \code{SynoraBoundaryAnnotation}
+with \code{Boundary_Inner} (nest-facing) and \code{Boundary_Outer}
+(outside-facing). \code{SynoraAnnotation} remains the fixed coarse
+vocabulary \code{Boundary}, \code{Nest}, \code{Outside}, \code{Noise}.
+Default \code{TRUE}.}
 
 \item{VERBOSE}{Logical; print progress messages. Default \code{FALSE}.}
+
+\item{ANNO_COLUMN}{Deprecated alias for \code{INPUT_COLUMN}.}
+
+\item{CHUNK}{Logical; when \code{TRUE}, \code{INPUT} is a per-slide file
+manifest and the module runs in chunk mode: each row is read, processed
+and written to a per-slide file, with contiguous \code{N_JOBS}/
+\code{CHUNK_ID} chunking, \code{PLAN = TRUE} to inspect the job
+assignment first, and \code{DISPATCH = "jobs"} to run every chunk in a
+background R process and wait for all of them. Default \code{FALSE}
+(in-memory mode).}
+
+\item{INPUT_FILE}{Manifest column with the per-slide input file path
+(chunk mode only). Default \code{"CellFile"}.}
+
+\item{OUTPUT_FILE}{Optional manifest column with the output file path
+(chunk mode only); provide either this or \code{OUT_DIR}.}
+
+\item{OUT_DIR}{Optional directory for generated output files
+\code{boundary_<sample_id>.<ext>} (chunk mode only).}
+
+\item{NAME_FUN}{Optional function of the sample id returning the output
+base file name (chunk mode only).}
+
+\item{FORMAT}{Output format: \code{"rds"} (default), \code{"qs"},
+\code{"qs2"}, or a custom \code{list(read=, write=, ext=)} (chunk mode
+only).}
+
+\item{INPUT_FORMAT}{Input format; defaults to \code{FORMAT} (chunk mode
+only).}
+
+\item{SAMPLE_ID_COLUMN}{Manifest column used as slide id for generated
+file names (chunk mode only).}
+
+\item{CHUNK_ID}{Optional positive integer selecting one contiguous chunk
+(1-based).}
+
+\item{N_CHUNKS}{Optional positive integer; total number of chunks
+(equivalent to \code{N_JOBS}).}
+
+\item{N_JOBS}{Optional positive integer; the number of parallel jobs the
+manifest is split into (contiguous chunks).}
+
+\item{PLAN}{Logical; when \code{TRUE}, return the manifest with a
+\code{Job_ID} column and print the job plan without running anything
+(chunk mode only).}
+
+\item{OVERWRITE}{Logical; recompute rows even when outputs exist (chunk
+mode only). Default \code{FALSE}.}
+
+\item{DISPATCH}{Execution mode: \code{"sequential"} (default) or
+\code{"jobs"} (one background R process per chunk, waits for all of
+them; requires \code{N_JOBS}) (chunk mode only).}
 }
 \value{
 \describe{
@@ -89,13 +161,23 @@ Each output data frame contains all original columns plus:
 \item{Mixedness}{Local heterogeneity score.}
 \item{Orientedness}{Synora directional asymmetry metric.}
 \item{BoundaryScore}{Mixedness x Orientedness.}
-\item{SynoraAnnotation}{Factor annotation (see \code{STRATIFY_BOUNDARY}).
-Cells with missing \code{ANNO_COLUMN} values receive \code{NA}.}
+\item{SynoraAnnotation}{Fixed factor annotation: \code{Boundary},
+\code{Nest}, \code{Outside}, or \code{Noise}. Cells with missing
+\code{INPUT_COLUMN} values receive \code{NA}.}
+\item{SynoraBoundaryAnnotation}{Boundary-only stratification column.
+Contains \code{Boundary_Inner} or \code{Boundary_Outer} when
+\code{STRATIFY_BOUNDARY = TRUE}; non-boundary cells are \code{NA}.}
 }
+Output data frames carry a \code{SynoraParameters} attribute recording the
+fixed compartment vocabulary, input label column, and resolved
+stratification settings. The resolved neighbourhood radius is also retained
+for downstream calculations that use the same spatial scale.
 }
 \description{
 Detect and annotate boundary cells in spatial omics data.
-Supports three input modes:
+In Synora, these boundary labels are the cell-level proxy used to represent
+a broader tissue architecture interface in downstream analyses. Supports
+three input modes:
 \enumerate{
 \item A \strong{list of data frames} — processed per element, returns a
 named list of data frames.
@@ -115,7 +197,7 @@ result_single <- GetBoundary(
   CELL_ID_COLUMN       = "Cell_ID",
   X_POSITION           = "X",
   Y_POSITION           = "Y",
-  ANNO_COLUMN          = "CT",
+  INPUT_COLUMN         = "CT",
   RADIUS               = 20,
   NEST_SPECIFICITY     = 0.25,
   BOUNDARY_SPECIFICITY = 0.05
@@ -128,7 +210,7 @@ result_list <- GetBoundary(
   CELL_ID_COLUMN       = "Cell_ID",
   X_POSITION           = "X",
   Y_POSITION           = "Y",
-  ANNO_COLUMN          = "CT",
+  INPUT_COLUMN         = "CT",
   RADIUS               = 20,
   NEST_SPECIFICITY     = 0.25,
   BOUNDARY_SPECIFICITY = 0.05
@@ -147,7 +229,7 @@ result_combined <- GetBoundary(
   CELL_ID_COLUMN       = "Cell_ID",
   X_POSITION           = "X",
   Y_POSITION           = "Y",
-  ANNO_COLUMN          = "CT",
+  INPUT_COLUMN         = "CT",
   RADIUS               = 20,
   NEST_SPECIFICITY     = 0.25,
   BOUNDARY_SPECIFICITY = 0.05
@@ -161,7 +243,7 @@ result_knn <- GetBoundary(
   CELL_ID_COLUMN       = "Cell_ID",
   X_POSITION           = "X",
   Y_POSITION           = "Y",
-  ANNO_COLUMN          = "CT",
+  INPUT_COLUMN         = "CT",
   NEIGHBOR_METHOD      = "knn",
   KNN_K                = 10,
   ANNO_RANGE           = "auto",

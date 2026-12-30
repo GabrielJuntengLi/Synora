@@ -1,29 +1,24 @@
 Package: Synora
-Title: Boundary Detection and Analysis in Single Cell Spatial Data.
-Version: 1.2.0
+Title: Boundary-Anchored Analysis of Spatial Tissue Organization
+Version: 1.4.0
 Authors@R: 
     person("Jun-Teng", "Li", , "lijt@sysucc.org.cn", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0003-2982-0304"))
-Description: Boundary Detection and Analysis in Single Cell Spatial Data.
-License: `use_mit_license()`, `use_gpl3_license()` or friends to pick a
-    license
+Description: Modality-agnostic tools for boundary-anchored analysis of spatial
+    tissue organization in single-cell spatial omics. Synora localizes tissue
+    architecture interfaces from spatial coordinates and coarse annotations,
+    quantifies signed distance and composition relative to those interfaces, and
+    supports downstream analyses of spatial gradients, molecular programs and
+    neighborhood structure across platforms.
+License: GPL-3
+URL: https://github.com/GabrielJuntengLi/Synora
+BugReports: https://github.com/GabrielJuntengLi/Synora/issues
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 RoxygenNote: 7.3.3
-Imports: 
-    dbscan,
-    dplyr,
-    forcats,
-    purrr,
-    tidyr,
-    concaveman,
-    sf,
-    tibble,
-    spatstat.geom,
-    spatstat.explore,
-    deldir,
-    tidygraph,
-    magrittr
-Depends: 
-    R (>= 4.1.0)
+Imports: dbscan, dplyr, purrr, tidyr, tidyselect, rlang, tibble,
+        magrittr, moments
+Depends: R (>= 4.0.0)
+Suggests: data.table, job, qs, qs2, testthat (>= 3.0.0)
 LazyData: true
+NeedsCompilation: no

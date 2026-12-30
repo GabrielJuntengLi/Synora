@@ -1,379 +1,203 @@
-# **Synora: Spatial Tissue Architecture Analysis for Omics Data**
+# Synora 1.4.0 (experimental)
 
-Synora — named after the Greek term for *boundary* — is an R package that resolves tissue architecture in spatial omics data. Rather than simply classifying cell types, Synora quantifies biologically meaningful interfaces, enabling downstream analyses that depend on knowing **where** a cell is relative to a tissue boundary, not just **what type** it is.
+- **Stable 1.3.0** | [lzxlab/Synora](https://github.com/lzxlab/Synora)
+- **Experimental 1.4.0** | [GabrielJuntengLi/Synora](https://github.com/GabrielJuntengLi/Synora) (this repository)
 
+Synora measures how cells are distributed around a tissue boundary. It combines
+local mixing with the orientation of neighboring cells to locate the interface.
+Signed distances then let you ask where a cell group concentrates and how its
+prevalence changes with depth.
 
-By introducing a novel vector-based **Orientedness** metric, Synora distinguishes true structured boundaries from random cellular infiltration — a distinction that conventional heterogeneity-only methods cannot make.
+![Synora boundary detection and spatial analysis](Synora_Figure.png)
+
+## Choosing a version
+
+Use stable 1.3.0 for the single-panel workflow. Choose experimental 1.4.0
+to evaluate Core and Extended panels with separate post-derivation QC.
+Both versions use the same boundary detection and signed distances.
+
+| Behavior | 1.3.0 (stable) | 1.4.0 (experimental) |
+| --- | --- | --- |
+| Feature selection | One broad panel | Core by default, Extended adds families |
+| Inner and outer boundary summaries | Included when available | Pooled by default in both panels |
+| Rarefied richness | On for eligible diversity estimates | Off unless requested or a depth is supplied |
+| Skewness and excess kurtosis | Included | Independent opt-ins in either panel |
+| Mean and mean absolute distance, boundary-to-nest ratio | Included | Extended |
+| Boundary score versus distance correlation | On by default | Off in Core, on in Extended |
+| Noise and MissingAnnotation in flat output | Retained by default | Omitted by default, including pairs involving either region |
+| Support checks | `MIN_RELIABLE_N = 20` at derivation, noise and missing fraction limits of 0.05 at export | No default study thresholds. Use `ApplySpatialQC()` after derivation |
+| Feature dictionary | Includes formulas and suggested transformations | Adds biological interpretations |
 
 ## Installation
 
-```r
-# Install from GitHub (requires remotes)
-# Stable version
-remotes::install_github("lzxlab/Synora")
+Use R 4.0 or later. From the repository root, run `remotes::install_local(".")`
+to install the checked-out source. To install from GitHub, use the repository
+for this edition.
 
-# Development version (experimental features)
+```r
 remotes::install_github("GabrielJuntengLi/Synora")
 ```
 
----
+Both releases install as `Synora`. Use separate R libraries to keep both
+installed, restart R when switching, and check `packageVersion("Synora")`.
+For reproducibility, pin the commit with `ref` in `install_github()`.
 
-## What Synora Enables
+## From cells to a feature table
 
-### 🔬 Boundary-Aware Gene & Protein Expression
-By assigning every cell a precise distance to the nearest tissue boundary, Synora enables:
-- Identification of spatially graded gene/protein expression across tissue compartments
-- Discovery of boundary-enriched or boundary-depleted molecular signatures
-- Pseudospace analysis: treat distance-to-boundary as a continuous axis (analogous to pseudotime)
-
-### 🧬 Tissue Interface Characterization
-- Quantify how sharp or diffuse a boundary is across samples or conditions
-- Compare boundary morphology between patient groups, treatment conditions, or tissue regions
-- Extract shape metrics (e.g., Boundary-to-Nest Ratio) as quantitative features for downstream modeling
-
-### 🗺️ Spatial Stratification of Cells
-- Move beyond bulk or cell-type-level comparisons — stratify cells by their **spatial niche** (Boundary / Nest / Outside)
-- Enables spatially-resolved differential expression, deconvolution, or cell-cell interaction analyses
-- Compatible with any downstream R-based spatial analysis framework
-
-### 🧫 Broad Tissue Biology Applications
-Synora is not limited to tumor biology. Any tissue with a meaningful spatial interface benefits:
-- **Cancer**: tumor–stroma interface, invasion front characterization
-- **Development**: organ boundary formation, tissue compartmentalization
-- **Immunology**: inflammatory lesion margins, lymphoid tissue organization
-- **Organ biology**: zonation patterns (e.g., liver zones, cortex-medulla boundaries)
-
-
-## Key Features
-- **Precise Boundary Detection**: Introduces "Orientedness" metric to distinguish structured boundaries from random infiltration
-- **Minimal Input Requirements**: Only needs cell coordinates and binary annotations
-- **Robust Performance**: Maintains accuracy with 50% missing cells and 25% infiltration
-- **Platform Agnostic**: Works with any spatial omics platform (Xenium, CosMx, Visium HD, CODEX, MIBI-TOF, etc.)
-- **Comprehensive Analysis**: Three modular functions for boundary detection, distance calculation, and shape metrics
-
-
-## How Synora Works
-
-![Rationale of Synora](https://github.com/GabrielJuntengLi/Synora/blob/main/Synora_Figure.png)
-
-### The Challenge
-Traditional methods using cellular heterogeneity (Mixedness) alone cannot distinguish between:
-- **True boundaries**: spatially segregated cell types (e.g., tumor–stroma interface)
-- **Infiltration**: randomly mixed cell types (e.g., immune cells within tumor nests)
-  
-### Synora's Solution
-- **Mixedness**: quantifies local cellular diversity (0 = homogeneous, 1 = maximum diversity)
-- **Orientedness**: quantifies directional spatial bias using vector calculus
-- **BoundaryScore**: Mixedness × Orientedness identifies true boundaries
-
----
-
-## Dependencies
-
-Requires R ≥ 4.1.0. Run the following to check and install any missing dependencies:
-
-```r
-pkgs <- c(
-  "tidyverse",       # dplyr, tidyr, purrr, tibble, forcats, magrittr
-  "dbscan",
-  "concaveman",
-  "sf",
-  "spatstat.geom",
-  "spatstat.explore",
-  "deldir",
-  "tidygraph"
-)
-
-missing <- pkgs[!pkgs %in% installed.packages()[, "Package"]]
-if (length(missing) > 0) {
-  message("Installing missing packages: ", paste(missing, collapse = ", "))
-  install.packages(missing)
-} else {
-  message("All dependencies are already installed.")
-}
-```
-
----
-
-## Quick Start
+Each row represents one cell with an ID, coordinates and a numeric input
+label. The simulated example uses the binary `CT` label for boundary detection
+and as two illustrative groups. For real data, `CELL_TYPE_COLUMN` can refer to
+an independent cell annotation. Omit it for sample-level summaries alone.
 
 ```r
 library(Synora)
-library(dplyr)
-library(ggplot2)
-library(patchwork)
+data("DummyData", package = "Synora")
 
-data("DummyData")
-# DummyData — named list of 5 data frames (one per Perlin noise frequency).
-# Columns: Cell_ID, X, Y, CT (0/1 annotation), Distance2TrueContour
+boundary <- GetBoundary(
+  INPUT = DummyData[[3]], CELL_ID_COLUMN = "Cell_ID",
+  X_POSITION = "X", Y_POSITION = "Y", INPUT_COLUMN = "CT",
+  RADIUS = 20, NEST_SPECIFICITY = 0.25, BOUNDARY_SPECIFICITY = 0.05
+)
+distance <- GetDist2Boundary(boundary)
+groups <- c("0", "1")
+metrics <- GetSpatialMetrics(
+  distance, CELL_TYPE_COLUMN = "CT", CELL_TYPES_OF_INTEREST = groups,
+  SAMPLE_ID = "demo"
+)
+metrics$Overview
+
+long <- FlattenSpatialMetrics(metrics, INCLUDE_QC = TRUE)
+wide <- FlattenSpatialMetrics(metrics, WIDE = TRUE)
+dictionary <- attr(long, "SynoraFeatureDictionary")
+head(dictionary[c("Feature", "Formula", "BiologicalInterpretation")])
 ```
 
-### Step 1 — Detect boundaries
+`GetBoundary()` assigns Nest, Boundary, Outside and Noise. With the default
+direction, distance is positive toward Nest, zero at the boundary and negative
+outside. Keep the coordinate scale consistent across samples. An odds ratio
+above one indicates increasing odds of group membership per 10 distance
+units of positive Nest depth by default.
+
+The long table holds estimates, confidence limits where available, `Detail`
+and `Caveat`. The wide table has one row per sample. Alongside each estimate,
+it stores a `__caveat` column and, where available, `__ci_low`, `__ci_high`
+and `__detail` columns. Select `wide[dictionary$Feature]` for just the
+measurements. Keep the structured object for auditing.
+
+| Question | Where to look in `metrics` |
+| --- | --- |
+| How common is a group in the sample? | `$CellTypeAbundance` |
+| What fraction of a region belongs to the group? | `$Compartments`, which also reports enrichment relative to sample abundance |
+| Where do the cells of this group reside? | `$CellTypeLocalization` |
+| How does composition vary across regions? | `$Diversity` and `$CompositionalDivergence` |
+| Is there enough positive Nest depth to interpret penetration? | `$SpatialOpportunity` before `$DeepNest` and `$InfiltrationGradient` |
+
+An unavailable gradient can reflect absent Nest depth or a single group in the
+model. Check `Gradient_Status` before interpreting an estimate. A missing
+value does not establish biological exclusion.
+
+## Choosing features in 1.4.0
+
+Core membership depends on the feature family and applies to every named
+group by default. A study can select individual measurements after examining
+support, availability and redundancy.
+
+| Domain | Core | Extended additions |
+| --- | --- | --- |
+| Regional size and depth | Compartment fractions, absolute distance P95, Nest median and P90, Outside P90 | Boundary-to-nest ratio and maxima |
+| Composition and localization | Abundance, composition, enrichment, allocation and Cramer's V | Eligible input-label means and chi-square tests |
+| Diversity and divergence | Shannon, Simpson, observed richness, Berger-Parker dominance, pairwise and region-to-global Jensen-Shannon divergence | Hill and Renyi indices, evenness, richness estimators and average divergence |
+| Distance | Group median and IQR, sample P10 and P90 | Signed and absolute means, CV, nestward fraction, MAD, entropy and decay fits |
+| Penetration | Group depth median and P90, depth-weighted composition and gradient odds ratio | Mean depth weight, weighted abundance, overall penetration score and gradient slope |
+
+Core retains boundary score means in `$AuxiliaryScores` for inspection.
+Extended includes those means in the export. Both panels keep diagnostic
+compartments in the structured tables. Restoring them at export leaves the
+original denominators unchanged.
 
 ```r
-BoundaryResultList <- GetBoundary(
-  INPUT                = DummyData,
-  CELL_ID_COLUMN       = "Cell_ID",
-  X_POSITION           = "X",
-  Y_POSITION           = "Y",
-  ANNO_COLUMN          = "CT",
-  RADIUS               = 20,
-  NEST_SPECIFICITY     = 0.25,
-  BOUNDARY_SPECIFICITY = 0.05
+extended <- GetSpatialMetrics(
+  distance, CELL_TYPE_COLUMN = "CT", CELL_TYPES_OF_INTEREST = groups,
+  FEATURE_SET = "extended", SAMPLE_ID = "demo"
 )
-# Each cell is labelled: Nest | Boundary_Inner | Boundary_Outer | Outside | Noise
+with_diagnostics <- FlattenSpatialMetrics(
+  extended, DROP_NOISE = FALSE, DROP_MISSING_ANNOTATION = FALSE
+)
 ```
 
-### Step 2 — Measure distance to boundary
+### Migrating a 1.3 analysis
+
+Extended alone does not reproduce a 1.3 export. Each of the following switches
+works independently in both panels. Set it to `FALSE` to request the measure.
+
+| Argument | Measurement |
+| --- | --- |
+| `SKIP_BOUNDARY_STRATA` | Inner and outer boundary summaries when stratified annotations exist |
+| `SKIP_SKEWNESS` | Signed distance and boundary score skewness |
+| `SKIP_KURTOSIS` | Signed distance excess kurtosis |
+| `SKIP_RAREFIED_RICHNESS` | Rarefied richness at automatic depth or a supplied `RAREFACTION_N` |
+
+Providing `RAREFACTION_N` also enables rarefaction unless explicitly skipped.
+Strata affect automatic depth and mean pairwise divergence. Match the
+`SKIP_BOUNDARY_STRATA` setting in `RarefactionCapacity()` and `RarefactionPlan()`.
+
+Move any non-NULL `MIN_RELIABLE_N` or `QC_THRESHOLDS` argument out of
+`GetSpatialMetrics()`. This example illustrates a study rule for median
+distance and the smaller class in the gradient model. Choose thresholds for
+your study. The flags preserve the values and leave the input object unchanged.
 
 ```r
-DistanceResultList <- GetDist2Boundary(
-  INPUT            = BoundaryResultList,
-  CELL_ID_COLUMN   = "Cell_ID",
-  X_POSITION       = "X",
-  Y_POSITION       = "Y",
-  ANNO_COLUMN      = "SynoraAnnotation",
-  ANNO_OF_BOUNDARY = "Boundary"
+flagged <- ApplySpatialQC(
+  metrics, QC_THRESHOLDS = list(distance_median = 20, gradient = 10),
+  INCLUDE_QC = TRUE
 )
-# Adds Distance2Boundary (signed): negative = Outside, 0 = Boundary, positive = Nest
+head(flagged[c("Feature", "Value", "Caveat")])
 ```
 
-### Step 3 — Extract shape metrics
+Objects without panel metadata retain the old diagnostic-region export
+defaults. Re-exporting cannot reconstruct missing measurements or refit a
+model. Use the original release and settings for exact reproduction.
 
-#### 3a. Sample-level global metrics
+## Cohort workflows
+
+For an in-memory cohort, supply a named list of distance tables or use
+`SAMPLE_COLUMN` to split a single table. Keep group definitions consistent
+using `CELL_TYPES_OF_INTEREST`. A named list can combine related annotations.
+Overlapping groups restrict the interpretation of compositional statistics.
+
+For file-based runs, `GetBoundary()`, `GetDist2Boundary()` and
+`GetSpatialMetrics()` share the `ChunkSlides()` interface. The example
+below creates a one-sample manifest and previews the assignment.
 
 ```r
-GlobalMetricsList <- GetShapeMetrics(
-  INPUT          = BoundaryResultList,
-  CELL_ID_COLUMN = "Cell_ID",
-  X_POSITION     = "X",
-  Y_POSITION     = "Y",
-  ANNO_COLUMN    = "SynoraAnnotation",
-  SHAPE_METRICS  = c("Boundary2NestRatio", "NestFragmentation", "NestDispersion")
+input_path <- tempfile(fileext = ".rds")
+saveRDS(distance, input_path)
+manifest <- data.frame(SampleID = "demo", DistanceFile = input_path)
+plan <- GetSpatialMetrics(
+  manifest, CHUNK = TRUE, N_JOBS = 1, PLAN = TRUE,
+  OUT_DIR = tempdir(), CELL_TYPE_COLUMN = "CT", CELL_TYPES_OF_INTEREST = groups
 )
-
-# Tidy into one data frame
-GlobalMetricsDF <- purrr::imap_dfr(GlobalMetricsList, ~ tibble::tibble(
-  Sample             = .y,
-  Boundary2NestRatio = .x$Global$Boundary2NestRatio,
-  NestFragmentation  = .x$Global$NestFragmentation,
-  NestDispersion     = .x$Global$NestDispersion
-))
 ```
 
-#### 3b. Per-nest metrics with closed-nest detection
+Use `PLAN = FALSE` to process the manifest, `CHUNK_ID` to select a job or
+`GetSpatialMetricsFiles()` for explicit output paths. Use separate output
+directories when changing release or settings because completed files are
+skipped on resume. `SynoraFormats()` lists available storage formats.
 
-```r
-ShapeResultList <- GetShapeMetrics(
-  INPUT          = BoundaryResultList,
-  CELL_ID_COLUMN = "Cell_ID",
-  X_POSITION     = "X",
-  Y_POSITION     = "Y",
-  ANNO_COLUMN    = "SynoraAnnotation",
-  SHAPE_METRICS  = c(
-    "Boundary2NestRatio",                                    # global
-    "NestSolidity", "NestCompactness", "NestElongation",     # all nests
-    "BoundaryIntegrity", "NestBoundaryBalance",              # closed nests only
-    "NestEnclosure",     "NestBoundaryDensity"
-  ),
-  SEPARATE_NESTS   = TRUE,
-  DIST_THRESHOLD   = 60,
-  MIN_NEST_SIZE    = 10,
-  CONCAVITY        = 1,
-  MARGIN_DIST      = 50,    # units within this distance of tissue edge = "touching margin"
-  MARGIN_TOLERANCE = 0.05,  # ≤ 5 % of hull vertices touching → nest classified as closed
-  BOUNDARY_RADIUS  = 50     # search radius for boundary-cell association
-)
+For comparable rarefaction across separate jobs, plan the depth across
+the cohort with `RarefactionPlan()` and join `RAREFACTION_N` by sample ID.
+Use `DistanceBinBreaks()` for shared distance bins when computing entropy.
 
-# Each element contains:
-#   $Global   — one-row data frame of sample-level metrics
-#   $PerNest  — one row per nest: NestSize, IsClosedNest, ClosedFraction, all metrics
-#   $HullMap  — hull polygon vertices with per-nest metrics joined (ready for ggplot2)
-#   $CellMap  — cell-to-nest ID mapping
-```
+## Documentation and support
 
-### Step 4 — Visualize
+See `?Synora`, `?GetSpatialMetrics` and `?FlattenSpatialMetrics` for arguments
+and definitions. [Release notes](NEWS.md) cover changes between versions.
+Report problems to the [issue tracker](https://github.com/GabrielJuntengLi/Synora/issues)
+with your package version and a reproducible example.
 
-#### 4a. Boundary annotation + distance maps
-
-```r
-PlotList <- purrr::imap(DummyData, function(raw_df, nm) {
-
-  p1 <- ggplot2::ggplot(raw_df, ggplot2::aes(X, Y, color = as.factor(CT))) +
-    ggplot2::geom_point(size = 1) +
-    ggplot2::scale_color_manual(
-      name   = "Cell Type",
-      values = c(`0` = "#B9C7E2", `1` = "#DE7424"),
-      labels = c("Non-tumor", "Tumor")
-    ) +
-    ggplot2::theme_void() + ggplot2::coord_equal() +
-    ggplot2::labs(title = nm)
-
-  p2 <- ggplot2::ggplot(
-    DistanceResultList[[nm]],
-    ggplot2::aes(X, Y, color = factor(SynoraAnnotation))
-  ) +
-    ggplot2::geom_point(size = 1) +
-    ggplot2::scale_color_manual(
-      values = c(Boundary_Inner = "#5B6530", Boundary_Outer = "#F1C100",
-                 Nest = "#ECAB99", Outside = "#BFB5D0"),
-      name   = "Synora Annotation"
-    ) +
-    ggplot2::theme_void() + ggplot2::coord_equal()
-
-  p3 <- DistanceResultList[[nm]] %>%
-    dplyr::mutate(
-      D = scales::rescale_mid(Distance2Boundary, to = c(-1, 1), mid = 0)
-    ) %>%
-    ggplot2::ggplot(ggplot2::aes(X, Y, color = D)) +
-    ggplot2::geom_point(size = 1) +
-    ggplot2::scale_color_gradient2(
-      low = "#046C9A", mid = "#FFFFFF", high = "#CB2314",
-      midpoint = 0, limits = c(-1, 1), name = "Distance\n(scaled)"
-    ) +
-    ggplot2::theme_void() + ggplot2::coord_equal()
-
-  patchwork::wrap_plots(p1, p2, p3, ncol = 1)
-})
-
-patchwork::wrap_plots(PlotList, nrow = 1, guides = "collect")
-```
-
-#### 4b. Shape metrics — `PlotShapeMetrics`
-
-```r
-# Single sample: all three panels (spatial + per-nest scatter + summary bar)
-PlotShapeMetrics(
-  SPATIAL_INPUT  = BoundaryResultList[[1]],
-  METRICS_RESULT = ShapeResultList[[1]],
-  SAMPLE_NAME    = names(ShapeResultList)[[1]]
-)
-
-# All samples at once — returns a named list of patchwork plots
-ShapePlotList <- PlotShapeMetrics(
-  SPATIAL_INPUT    = BoundaryResultList,
-  METRICS_RESULT   = ShapeResultList,
-  HULL_TYPE        = "concave",
-  HIGHLIGHT_CLOSED = TRUE
-)
-patchwork::wrap_plots(ShapePlotList, nrow = 1)
-
-# Spatial panel only
-PlotShapeMetrics(
-  SPATIAL_INPUT  = BoundaryResultList[[3]],
-  METRICS_RESULT = ShapeResultList[[3]],
-  PLOT_TYPE      = "spatial",
-  SAMPLE_NAME    = "Perlin_0.005"
-)
-
-# Cross-sample summary comparison
-purrr::imap(ShapeResultList, ~ PlotShapeMetrics(
-  SPATIAL_INPUT  = BoundaryResultList[[.y]],
-  METRICS_RESULT = .x,
-  PLOT_TYPE      = "summary",
-  SAMPLE_NAME    = .y
-)) %>%
-  patchwork::wrap_plots(nrow = 1)
-```
-
-#### 4c. Hull polygon visualisation — `PlotNestHulls`
-
-```r
-# Closure colouring: closed nests in red, open nests in grey
-PlotNestHulls(
-  METRICS_RESULT    = ShapeResultList[[1]],
-  FILL_MODE         = "closure",
-  BACKGROUND_POINTS = BoundaryResultList[[1]],
-  SAMPLE_NAME       = names(ShapeResultList)[[1]]
-)
-
-# Heatmap fill by a per-nest metric
-PlotNestHulls(
-  METRICS_RESULT = ShapeResultList[[1]],
-  FILL_MODE      = "metric",
-  FILL_METRIC    = "NestCompactness",
-  FILL_PALETTE   = "viridis"
-)
-
-# All samples — returns a named list of ggplots
-HullPlotList <- PlotNestHulls(
-  METRICS_RESULT    = ShapeResultList,
-  FILL_MODE         = "closure",
-  BACKGROUND_POINTS = BoundaryResultList
-)
-patchwork::wrap_plots(HullPlotList, nrow = 1)
-```
-
-## Function Overview
-
-| Function | Input | Purpose |
-|---|---|---|
-| `GetBoundary` | Coordinates + binary annotation | Detect and label boundary cells |
-| `GetDist2Boundary` | `GetBoundary` output | Signed distance of every cell to the nearest boundary |
-| `GetShapeMetrics` | `GetBoundary` output | Global and per-nest morphology metrics |
-| `PlotShapeMetrics` | `GetBoundary` + `GetShapeMetrics` output | Multi-panel diagnostic plots |
-| `PlotNestHulls` | `GetShapeMetrics` output | Hull polygon visualisation with flexible fill modes |
-
-All five functions accept **three equivalent input modes**:
-
-| Mode | Input | Returns |
-|---|---|---|
-| List | Named list of data frames | Named list of results |
-| Data frame + `SAMPLE_COLUMN` | Single data frame with a sample ID column | Single reassembled data frame / result |
-| Single data frame | One data frame, no sample column | Single result |
-
----
-
-## Output Reference
-
-| Function | Key output columns / slots |
-|---|---|
-| `GetBoundary` | `Nb_Count` · `Anno_Midpoint` · `Mixedness` · `Orientedness` · `BoundaryScore` · `SynoraAnnotation` |
-| `GetDist2Boundary` | All `GetBoundary` columns + `Distance2Boundary` (signed) · `Boundary_kNN_IDs` |
-| `GetShapeMetrics` | `$Global` · `$PerNest` · `$HullMap` · `$CellMap` |
-| `PlotShapeMetrics` | `patchwork` object or named list thereof |
-| `PlotNestHulls` | `ggplot` object or named list thereof |
-
----
-
-## Metric Reference
-
-### Global metrics (`SEPARATE_NESTS = FALSE`)
-
-| Metric | Description | Range |
-|---|---|---|
-| `Boundary2NestRatio` | Boundary cells ÷ nest cells | ≥ 0 |
-| `NestFragmentation` | Disconnected components ÷ total nest cells | 0–1 |
-| `NestDispersion` | Clark–Evans index (mean NND ÷ expected NND) | > 0 |
-| `NestFractalDimension` | Box-counting fractal dimension of all nest cells | 1–2 |
-
-### Per-nest metrics — all nests (`SEPARATE_NESTS = TRUE`)
-
-| Metric | Description | Range |
-|---|---|---|
-| `NestSolidity` | area(concave hull) ÷ area(convex hull) | 0–1 |
-| `BoundaryRoughness` | perimeter(concave) ÷ perimeter(convex) | ≥ 1 |
-| `NestCompactness` | Polsby–Popper: 4π · area ÷ perimeter² | 0–1 |
-| `NestElongation` | PCA minor ÷ major axis ratio | 0–1 |
-| `NestFractalDimension` | Box-counting fractal dimension per nest | 1–2 |
-
-### Per-nest metrics — closed nests only
-
-| Metric | Description | Range |
-|---|---|---|
-| `BoundaryIntegrity` | Fraction of nest cells with ≥ 1 boundary cell within `BOUNDARY_RADIUS` | 0–1 |
-| `NestBoundaryBalance` | Normalised angular entropy of boundary cells around nest centroid | 0–1 |
-| `NestEnclosure` | Mean distance of nest cells to tissue margin | ≥ 0 |
-| `NestBoundaryDensity` | Boundary cells near nest ÷ concave hull perimeter | ≥ 0 |
-
----
+Licensed under GPL-3.
 
 ## Citation
 
-If you use Synora in your research, please cite:
-
-> Li J-T, et al.
-> **Synora: vector-based boundary detection for spatial omics.**
-> *bioRxiv* 2026. doi: [10.64898/2026.02.26.708395](https://doi.org/10.64898/2026.02.26.708395)
-
----
+> Li J-T, et al. *Synora: vector-based boundary detection for spatial omics.*
+> bioRxiv (2026). [doi:10.64898/2026.02.26.708395](https://doi.org/10.64898/2026.02.26.708395)
